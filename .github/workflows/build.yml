@@ -1,0 +1,73 @@
+name: Build and release
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile, test and package
+        shell: powershell
+        run: .\build.ps1
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v6
+        with:
+          name: AirPodsMicFix-windows
+          if-no-files-found: error
+          path: |
+            dist/AirPodsMicFix.exe
+            dist/AirPodsMicFix-windows.zip
+            dist/SHA256SUMS.txt
+
+  release:
+    # Release a version tag or an explicit "Release vX.Y.Z" commit on main.
+    if: |
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: AirPodsMicFix-windows
+          path: dist
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $options = @('--verify-tag')
+          if ($env:GITHUB_REF_TYPE -eq 'branch') {
+            $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+            if ($event.head_commit.message -cnotmatch '^Release (v[0-9]+\.[0-9]+\.[0-9]+)\s*$') {
+              throw 'Expected a release commit with an exact semantic version'
+            }
+            $tag = $Matches[1]
+            $options = @('--target', $env:GITHUB_SHA)
+          }
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Unexpected tag format' }
+          $notes = @'
+          **Windows 11 · 免安装 · MIT**
+
+          下载 **AirPodsMicFix-windows.zip**，解压后运行 **AirPodsMicFix.exe**。在系统托盘右键点击麦克风图标可切换模式。默认按需播放静音，登录启动与默认设备恢复均由用户自行开启。
+
+          Download **AirPodsMicFix-windows.zip**, extract it, and start **AirPodsMicFix.exe**. Right-click the tray icon to change modes. Silent playback runs while apps use your AirPods microphone. No audio is recorded.
+
+          未签名程序。校验值见 **SHA256SUMS.txt**。Unsigned binaries. Compare SHA-256 hashes with **SHA256SUMS.txt**.
+          '@
+          gh release create $tag @options --repo "$env:GITHUB_REPOSITORY" `
+            --title "AirPods Mic Fix $tag" --notes $notes --draft=false `
+            dist/AirPodsMicFix-windows.zip dist/AirPodsMicFix.exe dist/SHA256SUMS.txt
